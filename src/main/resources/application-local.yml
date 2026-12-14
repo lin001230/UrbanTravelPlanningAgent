@@ -31,3 +31,8 @@ deepseek-search-api:
 # 公交路线工具直接请求腾讯 WebService，以便拿到 MCP 摘要里丢掉的途经站。
 tencent-map:
   api-key: ${TENCENT_MAP_API_KEY}
+
+app:
+  speech:
+    # Vite 的 WebSocket 代理保留浏览器 Origin，列出开发和预览端口。
+    allowed-origins: ${SPEECH_ALLOWED_ORIGINS:}

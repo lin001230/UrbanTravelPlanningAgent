@@ -24,6 +24,10 @@ app:
   jwt:
     secret: ${JWT_SECRET:urban-travel-planning-agent-secret}
     expire-hours: 2
+  speech:
+    dashscope-api-key: ${DASHSCOPE_API_KEY:}
+    dashscope-websocket-url: ${DASHSCOPE_ASR_WEBSOCKET_URL:}
+    allowed-origins: ${SPEECH_ALLOWED_ORIGINS:}
 
 #logging:
 #  level:

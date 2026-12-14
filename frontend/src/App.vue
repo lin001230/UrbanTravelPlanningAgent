@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown, ArrowRight, ArrowUp, Check, Clock3, Copy,
-  Footprints, Leaf, LogOut, MapPin, Menu, MessageCircle, PanelLeftClose,
+  Footprints, Leaf, LogOut, MapPin, Menu, MessageCircle, Mic, PanelLeftClose,
   PencilLine, Plus, RefreshCw, Route, Search, ShieldCheck, Sparkles, TrainFront,
   Trash2, UserRound,
 } from 'lucide-vue-next'
@@ -13,6 +13,7 @@ import RouteCard from './components/RouteCard.vue'
 import { clearSession, logoutAccount, readStoredUser } from './api/auth'
 import { isUnauthorizedError, onUnauthorized, readStoredToken } from './api/http'
 import { deleteChat, getChatError, getChatMessages, getChats, sendChatStream, updateChatTitle } from './api/chat'
+import { useVoiceInput } from './voice/useVoiceInput'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,6 +23,11 @@ const listLoading = ref(Boolean(readStoredToken()))
 const listError = ref('')
 const deletingIds = reactive(new Set())
 const input = ref('')
+const {
+  state: voiceState, preview: voicePreview, message: voiceMessage,
+  press: pressVoice, release: releaseVoice, cancel: cancelVoice,
+  cancelHold: cancelVoiceHold, cancelKeyboardHold: cancelVoiceKeyboardHold,
+} = useVoiceInput(appendTranscript)
 const search = ref('')
 const preference = ref('智能推荐')
 const preferences = [
@@ -69,9 +75,25 @@ const messages = computed(() => activeConversation.value?.messages ?? [])
 const visibleConversations = computed(() => conversations.value.filter((item) => item.title.toLowerCase().includes(search.value.toLowerCase())))
 const isCurrentPending = computed(() => pending.value && pendingConversationId.value === activeId.value)
 const canSend = computed(() => input.value.trim().length > 0 && !pending.value
+  && voiceState.value === 'idle'
   && !listLoading.value && !listError.value && !activeConversation.value?.loading
   && !activeConversation.value?.loadError && !deletingIds.has(activeId.value)
   && (!activeId.value || Boolean(activeConversation.value)))
+const voiceStatus = computed(() => ({
+  authorizing: '请授权使用麦克风。',
+  preparing: '正在准备录音…',
+  recording: '正在录音，松开结束。',
+  finishing: '正在确认最后一句…',
+})[voiceState.value] || voiceMessage.value)
+
+function appendTranscript(text) {
+  const separator = /[A-Za-z0-9]$/.test(input.value) && /^[A-Za-z0-9]/.test(text) ? ' ' : ''
+  const prefix = input.value + separator
+  const remaining = Math.max(0, 2000 - prefix.length)
+  const inserted = text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '')
+  if (inserted) input.value = prefix + inserted
+  if (inserted.length < text.length) notify('输入框最多容纳 2000 个字符。')
+}
 
 function formatElapsed(ms) {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -152,6 +174,7 @@ async function showConversation(conversation) {
 
 function enterLogin() {
   listVersion++
+  cancelVoice()
   clearSession()
   currentUser.value = null
   conversations.value = []
@@ -173,6 +196,7 @@ onMounted(() => {
 })
 
 watch(activeId, () => {
+  cancelVoice()
   input.value = ''
   sidebarOpen.value = false
   showScrollButton.value = false
@@ -213,6 +237,7 @@ function handleScroll() {
 }
 
 async function newConversation() {
+  cancelVoice()
   await router.push({ name: 'home' })
   input.value = ''
   sidebarOpen.value = false
@@ -253,6 +278,10 @@ function signOut() {
 function handleEscape() {
   if (showAuth.value) {
     if (currentUser.value) showAuth.value = false
+    return
+  }
+  if (voiceState.value !== 'idle') {
+    cancelVoice()
     return
   }
   if (renameTarget.value) {
@@ -557,9 +586,25 @@ onBeforeUnmount(() => {
         <form class="composer" @submit.prevent="submit">
           <label class="sr-only" for="message-input">描述你的地铁出行需求</label>
           <textarea id="message-input" ref="textarea" v-model="input" rows="2" maxlength="2000" placeholder="从哪里出发，想去哪里？也可以说说你的出行偏好…" @keydown="handleKeydown"></textarea>
+          <div v-if="voiceStatus || voicePreview" class="voice-feedback">
+            <p v-if="voiceStatus" class="voice-status" role="status">{{ voiceStatus }}</p>
+            <p v-if="voicePreview" class="voice-preview">{{ voicePreview }}</p>
+          </div>
           <div class="composer-toolbar">
             <div class="preferences" aria-label="出行偏好"><button v-for="item in preferences" :key="item.label" type="button" :class="{ selected: preference === item.label }" :aria-pressed="preference === item.label" @click="preference = item.label"><component :is="item.icon" :size="14" /><span>{{ item.label }}</span></button></div>
-            <div class="send-controls"><span v-if="input.length > 1800" class="char-count">{{ input.length }}/2000</span><button type="submit" class="send-button" :disabled="!canSend" :aria-label="pending ? '正在等待回复' : '发送消息'" :title="pending ? '请等待当前规划完成' : '发送消息'"><span v-if="pending" class="send-spinner"></span><ArrowUp v-else :size="21" /></button></div>
+            <div class="send-controls">
+              <span v-if="input.length > 1800" class="char-count">{{ input.length }}/2000</span>
+              <button
+                type="button" class="voice-button" :class="{ 'is-recording': voiceState === 'recording' }"
+                aria-label="按住说话" title="按住说话，松开结束"
+                :aria-pressed="voiceState === 'recording'" :aria-disabled="['authorizing', 'finishing'].includes(voiceState) || undefined"
+                @pointerdown.prevent="pressVoice" @pointerup="releaseVoice" @pointercancel="cancelVoiceHold"
+                @lostpointercapture="cancelVoiceHold" @contextmenu.prevent
+                @keydown.space.prevent="pressVoice" @keyup.space.prevent="releaseVoice"
+                @keydown.enter.prevent="pressVoice" @keyup.enter.prevent="releaseVoice" @blur="cancelVoiceKeyboardHold"
+              ><Mic :size="18" /></button>
+              <button type="submit" class="send-button" :disabled="!canSend" :aria-label="pending ? '正在等待回复' : '发送消息'" :title="pending ? '请等待当前规划完成' : '发送消息'"><span v-if="pending" class="send-spinner"></span><ArrowUp v-else :size="21" /></button>
+            </div>
           </div>
         </form>
         <div class="composer-footer"><span>路线由 AI 生成，请以实际运营信息为准</span><span class="keyboard-hint">Enter 发送 <span>·</span> Shift + Enter 换行</span></div>

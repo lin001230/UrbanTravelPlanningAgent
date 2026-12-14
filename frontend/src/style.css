@@ -176,6 +176,13 @@ h1 > span { color: #318568; }
 .preferences button:hover { background: #f4f7f4; }
 .preferences button.selected { color: #428266; border-color: #d7e7dc; background: #eef6ef; }
 .send-controls { display: flex; align-items: center; gap: 8px; }
+.voice-feedback { margin-top: 8px; border-left: 2px solid #b9d5c6; padding-left: 10px; }
+.voice-status { margin: 0; color: #52695b; font-size: 12px; }
+.voice-preview { margin: 4px 0 0; max-height: 72px; overflow: auto; color: #3f5447; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.voice-button { display: grid; flex-shrink: 0; place-items: center; width: 35px; height: 35px; padding: 0; border: 1px solid #dce6de; border-radius: 10px; background: #f6f9f6; color: var(--green); touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.voice-button:hover { background: #e8f1eb; }
+.voice-button.is-recording { border-color: var(--green); background: var(--green); color: #fff; }
+.voice-button[aria-disabled='true'] { opacity: .6; cursor: default; }
 .char-count { font-size: 10px; color: #a6ada7; white-space: nowrap; }
 .send-button { border: none; border-radius: 10px; height: 35px; width: 35px; display: grid; place-items: center; color: #fff; background: var(--green); }
 .send-button:hover:not(:disabled) { background: #176e55; transform: translateY(-1px); }

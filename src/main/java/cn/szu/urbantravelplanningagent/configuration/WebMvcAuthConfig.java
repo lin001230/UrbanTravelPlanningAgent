@@ -25,6 +25,8 @@ public class WebMvcAuthConfig implements WebMvcConfigurer {
                         "/health",
                         "/healthz",
                         "/error",
+                        // 浏览器在 WebSocket 的 start 帧中发送 JWT，由语音处理器校验。
+                        SpeechWebSocketConfig.ENDPOINT,
                         "/swagger-ui.html",
                         "/swagger-ui/**",
                         "/v3/api-docs/**",

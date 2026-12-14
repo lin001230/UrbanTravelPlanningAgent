@@ -154,7 +154,11 @@ public class ToolCallingAgent extends ReActAgent {
             // 加入知识库检索结果，并作为第一个消息
             promptMessages.addFirst(agentTurn.getKnowledgeRetrievalResults());
         }
-        promptMessages.add(new SystemMessage("工具已经查询完成。请直接用中文写出用户会看到的完整出行方案，包括进出站口，以及每一段乘坐按顺序经过的中间站名。不要只写经过几站。途经站只抄 planTransit 返回的名称。不要写过程说明，不要调用任何工具。"));
+        promptMessages.add(new SystemMessage("""
+                工具查询阶段已结束。按系统中的信息来源规则处理工具结果与离线知识库的冲突和缺失信息。
+                直接用中文回答用户。给出出行方案时，写上已查到的进出站口，并按乘坐顺序列出 planTransit 返回的途经站名。
+                不要写过程说明，不要调用工具。
+                """));
         OpenAiChatOptions answerOptions = chatOptions();
         String answer = chatClient.prompt()
                 .system(getSystemPrompt())

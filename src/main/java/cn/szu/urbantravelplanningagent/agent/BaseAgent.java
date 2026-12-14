@@ -106,13 +106,12 @@ public abstract class BaseAgent {
                 List<String> knowledgeResults = this.knowledgeRetriever.retrieve(rewrittenMessage);
                 if (knowledgeResults != null && !knowledgeResults.isEmpty()) {
                     // 只有检索到知识的时候，才生成知识提示词
-                    String knowledgeStr = "以下是地铁知识库检索到的资料，回答时可以引用：";
+                    StringBuilder knowledgeText = new StringBuilder("以下是离线地铁知识库资料，按系统中的信息来源规则使用。");
                     int index = 1;
                     for (String result : knowledgeResults) {
-                        knowledgeStr += "\n" + index + ". " + result;
-                        index++;
+                        knowledgeText.append('\n').append(index++).append(". ").append(result);
                     }
-                    agentTurn.setKnowledgeRetrievalResults(new SystemMessage(knowledgeStr));
+                    agentTurn.setKnowledgeRetrievalResults(new SystemMessage(knowledgeText.toString()));
                 }
 
                 if (closed.get()) {

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown, ArrowRight, ArrowUp, Check, Clock3, Copy,
   Footprints, Leaf, LogOut, MapPin, Menu, MessageCircle, PanelLeftClose,
@@ -13,8 +14,10 @@ import { clearSession, logoutAccount, readStoredUser } from './api/auth'
 import { isUnauthorizedError, onUnauthorized, readStoredToken } from './api/http'
 import { deleteChat, getChatError, getChatMessages, getChats, sendChatStream, updateChatTitle } from './api/chat'
 
+const route = useRoute()
+const router = useRouter()
 const conversations = ref([])
-const activeId = ref(null)
+const activeId = computed(() => route.params.chatId ?? null)
 const listLoading = ref(Boolean(readStoredToken()))
 const listError = ref('')
 const deletingIds = reactive(new Set())
@@ -57,7 +60,6 @@ let elapsedTimer
 const now = ref(Date.now())
 let stopAuthWatch
 let listVersion = 0
-let navigationVersion = 0
 
 const activeConversation = computed(() => conversations.value.find((item) => item.id === activeId.value))
 const displayName = computed(() => currentUser.value?.nickname || currentUser.value?.username || '')
@@ -68,7 +70,8 @@ const visibleConversations = computed(() => conversations.value.filter((item) =>
 const isCurrentPending = computed(() => pending.value && pendingConversationId.value === activeId.value)
 const canSend = computed(() => input.value.trim().length > 0 && !pending.value
   && !listLoading.value && !listError.value && !activeConversation.value?.loading
-  && !activeConversation.value?.loadError && !deletingIds.has(activeId.value))
+  && !activeConversation.value?.loadError && !deletingIds.has(activeId.value)
+  && (!activeId.value || Boolean(activeConversation.value)))
 
 function formatElapsed(ms) {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -96,9 +99,8 @@ function stopElapsedClock() {
   elapsedTimer = undefined
 }
 
-async function loadConversations(selectFirst = false) {
+async function loadConversations() {
   const version = ++listVersion
-  const navigation = navigationVersion
   listLoading.value = true
   listError.value = ''
   try {
@@ -113,17 +115,16 @@ async function loadConversations(selectFirst = false) {
       Object.assign(conversation, session, { persisted: true })
       return conversation
     })]
-    if (activeId.value && !conversations.value.some((conversation) => conversation.id === activeId.value)) {
-      activeId.value = null
-    }
-    if (selectFirst && navigation === navigationVersion && !activeId.value && conversations.value.length) {
-      await selectConversation(conversations.value[0].id)
-    }
   } catch (error) {
     if (version === listVersion && !isUnauthorizedError(error)) listError.value = getChatError(error)
   } finally {
     if (version === listVersion) listLoading.value = false
   }
+}
+
+async function retryConversations() {
+  await router.replace({ name: 'home' })
+  await loadConversations()
 }
 
 async function loadMessages(conversation, force = false) {
@@ -143,15 +144,23 @@ async function loadMessages(conversation, force = false) {
   }
 }
 
+async function showConversation(conversation) {
+  if (!conversation) return
+  await loadMessages(conversation)
+  if (activeConversation.value === conversation) scrollToBottom()
+}
+
 function enterLogin() {
+  listVersion++
   clearSession()
   currentUser.value = null
   conversations.value = []
-  activeId.value = null
+  input.value = ''
   listError.value = ''
   listLoading.value = false
   sidebarOpen.value = false
   showAuth.value = true
+  router.replace({ name: 'home' })
 }
 
 onMounted(() => {
@@ -160,8 +169,23 @@ onMounted(() => {
     enterLogin()
     return
   }
-  loadConversations(true)
+  loadConversations()
 })
+
+watch(activeId, () => {
+  input.value = ''
+  sidebarOpen.value = false
+  showScrollButton.value = false
+})
+
+watch(activeConversation, showConversation)
+
+watch(
+  () => Boolean(activeId.value && !activeConversation.value && !listLoading.value && !listError.value && !showAuth.value),
+  (unavailable) => {
+    if (unavailable) router.replace({ name: 'home' })
+  },
+)
 
 watch(input, async () => {
   await nextTick()
@@ -188,22 +212,20 @@ function handleScroll() {
   if (el) showScrollButton.value = el.scrollHeight - el.scrollTop - el.clientHeight > 160
 }
 
-function newConversation() {
-  navigationVersion++
-  activeId.value = null
+async function newConversation() {
+  await router.push({ name: 'home' })
   input.value = ''
   sidebarOpen.value = false
   nextTick(() => textarea.value?.focus())
 }
 
-async function selectConversation(id) {
-  navigationVersion++
-  activeId.value = id
-  input.value = ''
+function selectConversation(id) {
   sidebarOpen.value = false
-  const conversation = activeConversation.value
-  if (conversation) await loadMessages(conversation)
-  if (activeId.value === id) scrollToBottom()
+  if (activeId.value === id) {
+    input.value = ''
+    return showConversation(activeConversation.value)
+  }
+  return router.push({ name: 'chat', params: { chatId: id } })
 }
 
 function openAuth() {
@@ -211,11 +233,12 @@ function openAuth() {
   sidebarOpen.value = false
 }
 
-function handleAuthSuccess(user) {
+async function handleAuthSuccess(user) {
+  await router.replace({ name: 'home' })
   currentUser.value = user
   showAuth.value = false
   notify(`欢迎，${user.nickname || user.username}`)
-  loadConversations(true)
+  loadConversations()
 }
 
 function signOut() {
@@ -263,8 +286,8 @@ async function confirmDelete() {
   deletingIds.add(id)
   try {
     await deleteChat(id)
+    if (activeId.value === id) await router.replace({ name: 'home' })
     conversations.value = conversations.value.filter((conversation) => conversation.id !== id)
-    if (activeId.value === id) newConversation()
     notify('对话已删除')
   } catch (error) {
     if (!isUnauthorizedError(error)) notify(`删除对话失败。${getChatError(error)}`)
@@ -327,14 +350,18 @@ async function submit() {
   if (!canSend.value) return
   const text = input.value.trim()
   const request = preference.value === '智能推荐' ? text : `${text}\n出行偏好：${preference.value}。`
-  if (!activeConversation.value) {
-    const conversation = { id: createId(), title: text.slice(0, 26), messages: [], loaded: true, persisted: false }
-    conversations.value.unshift(conversation)
-    activeId.value = conversation.id
-  }
-  const conversation = activeConversation.value
-  conversation.messages.push({ id: createId(), role: 'user', content: request })
   input.value = ''
+  let conversation = activeConversation.value
+  if (!conversation) {
+    conversation = reactive({ id: createId(), title: text.slice(0, 26), messages: [], loaded: true, persisted: false })
+    conversations.value.unshift(conversation)
+    await selectConversation(conversation.id)
+    if (activeConversation.value !== conversation) {
+      conversations.value = conversations.value.filter((item) => item !== conversation)
+      return
+    }
+  }
+  conversation.messages.push({ id: createId(), role: 'user', content: request })
   await requestReply(conversation, request)
 }
 
@@ -440,7 +467,7 @@ onBeforeUnmount(() => {
       <div class="history-heading"><span>最近对话 · {{ conversations.length }}</span><button class="icon-button history-refresh" :disabled="listLoading" aria-label="刷新会话列表" @click="loadConversations()"><RefreshCw :size="13" :class="{ spinning: listLoading }" /></button></div>
       <nav class="history-list" aria-label="历史对话">
         <p v-if="listLoading && !conversations.length" class="history-state" role="status">正在加载会话…</p>
-        <div v-if="listError" class="history-state history-error" role="alert"><p>{{ listError }}</p><button class="retry-button" @click="loadConversations(true)"><RefreshCw :size="13" />重新加载会话</button></div>
+        <div v-if="listError" class="history-state history-error" role="alert"><p>{{ listError }}</p><button class="retry-button" @click="retryConversations"><RefreshCw :size="13" />重新加载会话</button></div>
         <div v-for="conversation in visibleConversations" :key="conversation.id" class="history-item" :class="{ active: activeId === conversation.id }">
           <button class="history-select" :disabled="deletingIds.has(conversation.id)" :aria-current="activeId === conversation.id ? 'page' : undefined" :title="conversation.title" @click="selectConversation(conversation.id)"><MessageCircle :size="16" /><span>{{ conversation.title }}</span></button>
           <button class="history-action icon-button" :disabled="listLoading || !conversation.persisted || deletingIds.has(conversation.id)" :aria-label="`重命名对话：${conversation.title}`" @click="requestRename(conversation)"><PencilLine :size="13" /></button>
@@ -471,7 +498,7 @@ onBeforeUnmount(() => {
       </header>
 
       <div ref="scrollArea" class="conversation-scroll" @scroll="handleScroll">
-        <section v-if="activeConversation?.loading" class="conversation-state" role="status"><RefreshCw class="spinning" :size="22" /><p>正在加载聊天记录…</p></section>
+        <section v-if="activeConversation?.loading || (activeId && listLoading && !activeConversation)" class="conversation-state" role="status"><RefreshCw class="spinning" :size="22" /><p>正在加载聊天记录…</p></section>
         <section v-else-if="activeConversation?.loadError" class="conversation-state" role="alert"><p>{{ activeConversation.loadError }}</p><button class="retry-button" @click="loadMessages(activeConversation, true)"><RefreshCw :size="14" />重新加载聊天记录</button></section>
         <section v-else-if="!messages.length" class="welcome">
           <div class="welcome-symbol"><TrainFront :size="39" :stroke-width="1.55" /><span><Sparkles :size="14" /></span></div>

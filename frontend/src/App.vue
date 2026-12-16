@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown, ArrowRight, ArrowUp, Check, Clock3, Copy,
-  Footprints, Leaf, LogOut, MapPin, Menu, MessageCircle, Mic, PanelLeftClose,
+  Footprints, Keyboard, Leaf, LogOut, MapPin, Menu, MessageCircle, Mic, PanelLeftClose,
   PencilLine, Plus, RefreshCw, Route, Search, ShieldCheck, Sparkles, TrainFront,
   Trash2, UserRound,
 } from 'lucide-vue-next'
@@ -23,6 +23,7 @@ const listLoading = ref(Boolean(readStoredToken()))
 const listError = ref('')
 const deletingIds = reactive(new Set())
 const input = ref('')
+const voiceMode = ref(false)
 const {
   state: voiceState, preview: voicePreview, message: voiceMessage,
   press: pressVoice, release: releaseVoice, cancel: cancelVoice,
@@ -45,6 +46,8 @@ const sidebarOpen = ref(false)
 const pending = ref(false)
 const pendingConversationId = ref(null)
 const textarea = ref(null)
+const holdToTalkButton = ref(null)
+const inputModeButton = ref(null)
 const scrollArea = ref(null)
 const showScrollButton = ref(false)
 const copiedId = ref(null)
@@ -75,7 +78,7 @@ const messages = computed(() => activeConversation.value?.messages ?? [])
 const visibleConversations = computed(() => conversations.value.filter((item) => item.title.toLowerCase().includes(search.value.toLowerCase())))
 const isCurrentPending = computed(() => pending.value && pendingConversationId.value === activeId.value)
 const canSend = computed(() => input.value.trim().length > 0 && !pending.value
-  && voiceState.value === 'idle'
+  && !voiceMode.value && voiceState.value === 'idle'
   && !listLoading.value && !listError.value && !activeConversation.value?.loading
   && !activeConversation.value?.loadError && !deletingIds.has(activeId.value)
   && (!activeId.value || Boolean(activeConversation.value)))
@@ -86,6 +89,21 @@ const voiceStatus = computed(() => ({
   finishing: '正在确认最后一句…',
 })[voiceState.value] || voiceMessage.value)
 
+function resetInputMode() {
+  cancelVoice()
+  voiceMode.value = false
+}
+
+function toggleInputMode() {
+  if (voiceMode.value) {
+    resetInputMode()
+    nextTick(() => textarea.value?.focus())
+    return
+  }
+  voiceMode.value = true
+  nextTick(() => holdToTalkButton.value?.focus())
+}
+
 function appendTranscript(text) {
   const separator = /[A-Za-z0-9]$/.test(input.value) && /^[A-Za-z0-9]/.test(text) ? ' ' : ''
   const prefix = input.value + separator
@@ -93,6 +111,9 @@ function appendTranscript(text) {
   const inserted = text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '')
   if (inserted) input.value = prefix + inserted
   if (inserted.length < text.length) notify('输入框最多容纳 2000 个字符。')
+  const restoreFocus = document.activeElement === holdToTalkButton.value
+  voiceMode.value = false
+  if (restoreFocus) nextTick(() => inputModeButton.value?.focus())
 }
 
 function formatElapsed(ms) {
@@ -174,7 +195,7 @@ async function showConversation(conversation) {
 
 function enterLogin() {
   listVersion++
-  cancelVoice()
+  resetInputMode()
   clearSession()
   currentUser.value = null
   conversations.value = []
@@ -196,7 +217,7 @@ onMounted(() => {
 })
 
 watch(activeId, () => {
-  cancelVoice()
+  resetInputMode()
   input.value = ''
   sidebarOpen.value = false
   showScrollButton.value = false
@@ -211,7 +232,7 @@ watch(
   },
 )
 
-watch(input, async () => {
+watch([input, voiceMode], async () => {
   await nextTick()
   if (textarea.value) {
     textarea.value.style.height = 'auto'
@@ -237,7 +258,7 @@ function handleScroll() {
 }
 
 async function newConversation() {
-  cancelVoice()
+  resetInputMode()
   await router.push({ name: 'home' })
   input.value = ''
   sidebarOpen.value = false
@@ -247,6 +268,7 @@ async function newConversation() {
 function selectConversation(id) {
   sidebarOpen.value = false
   if (activeId.value === id) {
+    resetInputMode()
     input.value = ''
     return showConversation(activeConversation.value)
   }
@@ -360,6 +382,7 @@ async function confirmRename() {
 }
 
 function useExample(example) {
+  resetInputMode()
   input.value = example.text
   nextTick(() => textarea.value?.focus())
 }
@@ -584,30 +607,47 @@ onBeforeUnmount(() => {
       <div class="composer-region">
         <button v-if="showScrollButton" class="scroll-bottom icon-button" aria-label="滚动到最新消息" @click="scrollToBottom(true)"><ArrowDown :size="19" /></button>
         <form class="composer" @submit.prevent="submit">
-          <label class="sr-only" for="message-input">描述你的地铁出行需求</label>
-          <textarea id="message-input" ref="textarea" v-model="input" rows="2" maxlength="2000" placeholder="从哪里出发，想去哪里？也可以说说你的出行偏好…" @keydown="handleKeydown"></textarea>
-          <div v-if="voiceStatus || voicePreview" class="voice-feedback">
-            <p v-if="voiceStatus" class="voice-status" role="status">{{ voiceStatus }}</p>
+          <div class="composer-input-row">
+            <button
+              v-if="voiceMode" ref="holdToTalkButton" type="button" class="hold-to-talk"
+              :class="{ 'is-recording': voiceState === 'recording' }"
+              aria-label="按住说话" :aria-pressed="voiceState === 'recording'"
+              :aria-disabled="['authorizing', 'finishing'].includes(voiceState) || undefined"
+              @pointerdown.prevent="pressVoice" @pointerup="releaseVoice" @pointercancel="cancelVoiceHold"
+              @lostpointercapture="cancelVoiceHold" @contextmenu.prevent
+              @keydown.space.prevent="pressVoice" @keyup.space.prevent="releaseVoice"
+              @keydown.enter.prevent="pressVoice" @keyup.enter.prevent="releaseVoice" @blur="cancelVoiceKeyboardHold"
+            >
+              <Mic :size="20" aria-hidden="true" />
+              <span aria-hidden="true">{{ voiceState === 'idle' ? '按住说话' : voiceStatus }}</span>
+            </button>
+            <template v-else>
+              <label class="sr-only" for="message-input">描述你的地铁出行需求</label>
+              <textarea id="message-input" ref="textarea" v-model="input" rows="2" maxlength="2000" placeholder="从哪里出发，想去哪里？也可以说说你的出行偏好…" @keydown="handleKeydown"></textarea>
+            </template>
+            <button
+              ref="inputModeButton" type="button" class="input-mode-button"
+              :aria-label="voiceMode ? '切换到文字输入' : '切换到语音输入'"
+              :title="voiceMode ? '切换到文字输入' : '切换到语音输入'"
+              @click="toggleInputMode"
+            >
+              <Keyboard v-if="voiceMode" :size="20" aria-hidden="true" />
+              <Mic v-else :size="20" aria-hidden="true" />
+            </button>
+          </div>
+          <div v-if="voiceMode" :class="{ 'voice-feedback': voiceMessage || voicePreview }">
+            <p :class="voiceState === 'idle' && voiceMessage ? 'voice-status' : 'sr-only'" role="status">{{ voiceStatus }}</p>
             <p v-if="voicePreview" class="voice-preview">{{ voicePreview }}</p>
           </div>
           <div class="composer-toolbar">
             <div class="preferences" aria-label="出行偏好"><button v-for="item in preferences" :key="item.label" type="button" :class="{ selected: preference === item.label }" :aria-pressed="preference === item.label" @click="preference = item.label"><component :is="item.icon" :size="14" /><span>{{ item.label }}</span></button></div>
             <div class="send-controls">
               <span v-if="input.length > 1800" class="char-count">{{ input.length }}/2000</span>
-              <button
-                type="button" class="voice-button" :class="{ 'is-recording': voiceState === 'recording' }"
-                aria-label="按住说话" title="按住说话，松开结束"
-                :aria-pressed="voiceState === 'recording'" :aria-disabled="['authorizing', 'finishing'].includes(voiceState) || undefined"
-                @pointerdown.prevent="pressVoice" @pointerup="releaseVoice" @pointercancel="cancelVoiceHold"
-                @lostpointercapture="cancelVoiceHold" @contextmenu.prevent
-                @keydown.space.prevent="pressVoice" @keyup.space.prevent="releaseVoice"
-                @keydown.enter.prevent="pressVoice" @keyup.enter.prevent="releaseVoice" @blur="cancelVoiceKeyboardHold"
-              ><Mic :size="18" /></button>
               <button type="submit" class="send-button" :disabled="!canSend" :aria-label="pending ? '正在等待回复' : '发送消息'" :title="pending ? '请等待当前规划完成' : '发送消息'"><span v-if="pending" class="send-spinner"></span><ArrowUp v-else :size="21" /></button>
             </div>
           </div>
         </form>
-        <div class="composer-footer"><span>路线由 AI 生成，请以实际运营信息为准</span><span class="keyboard-hint">Enter 发送 <span>·</span> Shift + Enter 换行</span></div>
+        <div class="composer-footer"><span>路线由 AI 生成，请以实际运营信息为准</span><span v-if="!voiceMode" class="keyboard-hint">Enter 发送 <span>·</span> Shift + Enter 换行</span></div>
         <div v-if="pending && !isCurrentPending" class="other-pending" role="status">另一段对话正在规划中，完成后即可发送新消息。</div>
       </div>
       <Transition name="toast"><div v-if="toast" class="toast-message" role="status">{{ toast }}</div></Transition>

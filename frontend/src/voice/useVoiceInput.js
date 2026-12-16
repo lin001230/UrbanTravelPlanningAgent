@@ -22,9 +22,9 @@ export function useVoiceInput(onTranscript) {
   const state = ref('idle')
   const preview = ref('')
   const message = ref('')
-  let permission
-  let microphoneGranted = false
+  let prepared
   let current
+  let heldTrigger
 
   function closeCapture(session) {
     stopTracks(session.stream)
@@ -41,8 +41,10 @@ export function useVoiceInput(onTranscript) {
   }
 
   function cancel(notice = '') {
-    const session = current
+    const session = current ?? prepared
+    prepared = null
     current = null
+    heldTrigger = undefined
     state.value = 'idle'
     preview.value = ''
     message.value = notice
@@ -51,6 +53,11 @@ export function useVoiceInput(onTranscript) {
     clearTimeout(session.recordingLimit)
     closeCapture(session)
     session.socket?.close()
+  }
+
+  function prepareRetry(notice) {
+    cancel(notice)
+    if (!document.hidden) prepare(notice)
   }
 
   function sendStop(session) {
@@ -80,12 +87,16 @@ export function useVoiceInput(onTranscript) {
       case 'done': {
         if (state.value !== 'finishing' || !session.ready || !session.flushed) break
         const text = session.transcript.trim()
-        cancel(text ? '' : '没有识别到语音，请再试一次。')
-        if (text) onTranscript(text)
+        if (text) {
+          cancel()
+          onTranscript(text)
+        } else {
+          prepareRetry('没有识别到语音，请再试一次。')
+        }
         break
       }
       case 'error':
-        cancel(SERVICE_UNAVAILABLE)
+        prepareRetry(SERVICE_UNAVAILABLE)
         break
     }
   }
@@ -100,7 +111,7 @@ export function useVoiceInput(onTranscript) {
     }
     if (session.ready) {
       if (session.socket.readyState !== WebSocket.OPEN || session.socket.bufferedAmount + frame.byteLength > AUDIO_BUFFER_LIMIT) {
-        cancel('语音连接不稳定，请重新录音。')
+        prepareRetry('语音连接不稳定，请重新录音。')
         return
       }
       session.socket.send(frame)
@@ -111,112 +122,122 @@ export function useVoiceInput(onTranscript) {
   }
 
   function finish(session) {
-    if (state.value === 'preparing') {
-      cancel('按住按钮，等录音开始后再说话。')
-      return
-    }
     if (state.value !== 'recording') return
     state.value = 'finishing'
     clearTimeout(session.timeout)
     clearTimeout(session.recordingLimit)
-    session.timeout = setTimeout(() => cancel('等待语音定稿超时，请重新录音。'), FINAL_TIMEOUT)
+    session.timeout = setTimeout(() => prepareRetry('等待语音定稿超时，请重新录音。'), FINAL_TIMEOUT)
     // 先要求处理器发出未满一帧的尾音，收到 flushed 后再向服务器发 stop。
     session.processor.port.postMessage('flush')
     stopTracks(session.stream)
     session.stream = null
   }
 
-  async function authorize(session) {
-    state.value = 'authorizing'
+  async function prepare(notice = '') {
+    if (prepared || current) return
+    if (!window.isSecureContext) {
+      cancel('请通过 HTTPS 或 localhost 使用语音输入。')
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
+      cancel('当前浏览器不支持语音录制，可以继续输入文字。')
+      return
+    }
+
+    const capture = {}
+    prepared = capture
+    message.value = notice
+    state.value = 'preparing'
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      stopTracks(stream)
-      microphoneGranted = true
-      if (current === session) cancel('麦克风已授权，请按住说话。')
+      // 利用切换语音模式的手势启动音频上下文，按住前只准备设备和处理器。
+      const context = new AudioContext({ sampleRate: SPEECH_SAMPLE_RATE })
+      capture.context = context
+      const microphone = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }).then((stream) => {
+        if (prepared === capture) capture.stream = stream
+        else stopTracks(stream)
+      })
+      await Promise.all([context.resume(), context.audioWorklet.addModule(pcmProcessorUrl), microphone])
+      if (prepared !== capture) return
+
+      const track = capture.stream.getAudioTracks()[0]
+      if (track?.readyState !== 'live') {
+        cancel('未找到可用麦克风，请检查设备连接。')
+        return
+      }
+      track.addEventListener('ended', () => {
+        if (prepared === capture || current === capture) cancel('麦克风已断开，请检查设备后再试。')
+      }, { once: true })
+      capture.source = context.createMediaStreamSource(capture.stream)
+      capture.processor = new AudioWorkletNode(context, 'routepilot-speech-pcm')
+      state.value = 'ready'
+      if (heldTrigger !== undefined) startRecording()
     } catch (error) {
-      if (current === session) cancel(microphoneError(error))
+      if (prepared === capture) cancel(microphoneError(error))
     }
   }
 
-  async function record(session) {
-    state.value = 'preparing'
+  function startRecording() {
+    const session = prepared
+    session.frames = []
+    session.transcript = ''
+    prepared = null
+    current = session
+    message.value = ''
     try {
-      // 在按压事件中启动音频上下文，满足浏览器的手势要求。
-      const context = new AudioContext({ sampleRate: SPEECH_SAMPLE_RATE })
-      session.context = context
-      const setup = Promise.all([context.resume(), context.audioWorklet.addModule(pcmProcessorUrl)])
-      const capture = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }).then((stream) => {
-        if (current === session) session.stream = stream
-        else stopTracks(stream)
-      })
-      await Promise.all([setup, capture])
-      if (current !== session) return
-
-      const source = context.createMediaStreamSource(session.stream)
-      const processor = new AudioWorkletNode(context, 'routepilot-speech-pcm')
-      session.processor = processor
-      processor.port.onmessage = ({ data }) => handleAudioFrame(session, data)
+      session.processor.port.onmessage = ({ data }) => handleAudioFrame(session, data)
       session.socket = openSpeechSocket(
         (event) => handleSpeechEvent(session, event),
-        () => { if (current === session) cancel(SERVICE_UNAVAILABLE) },
+        () => { if (current === session) prepareRetry(SERVICE_UNAVAILABLE) },
       )
-      source.connect(processor)
+      session.source.connect(session.processor)
       // 处理器只把 PCM 发给主线程，输出端保持静音。
-      processor.connect(context.destination)
+      session.processor.connect(session.context.destination)
       state.value = 'recording'
+      session.timeout = setTimeout(() => prepareRetry(SERVICE_UNAVAILABLE), CONNECT_TIMEOUT)
       session.recordingLimit = setTimeout(() => finish(session), RECORDING_LIMIT)
-    } catch (error) {
-      if (current !== session) return
-      if (error.name === 'NotAllowedError') microphoneGranted = false
-      cancel(microphoneError(error))
+    } catch {
+      prepareRetry(SERVICE_UNAVAILABLE)
     }
   }
 
   function press(event) {
-    if (current || event.repeat) return
+    if (current || heldTrigger !== undefined || event.repeat) return
     if (event.type === 'pointerdown' && (!event.isPrimary || event.button !== 0)) return
-    if (!window.isSecureContext) {
-      message.value = '请通过 HTTPS 或 localhost 使用语音输入。'
-      return
-    }
-    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
-      message.value = '当前浏览器不支持语音录制，可以继续输入文字。'
-      return
-    }
     if (event.type === 'pointerdown') event.currentTarget.setPointerCapture(event.pointerId)
-    message.value = ''
-    const session = { trigger: event.pointerId ?? event.key, frames: [], transcript: '' }
-    current = session
-    if (!microphoneGranted && permission?.state !== 'granted') {
-      authorize(session)
-    } else {
-      session.timeout = setTimeout(() => cancel(SERVICE_UNAVAILABLE), CONNECT_TIMEOUT)
-      record(session)
-    }
+    if (state.value === 'ready' && prepared.context.state !== 'running') cancel()
+
+    heldTrigger = event.pointerId ?? event.key
+    if (state.value === 'ready') startRecording()
+    else if (state.value === 'preparing') prepared.context?.resume().catch(() => {})
+    else prepare()
   }
 
   function release(event) {
-    if (current && current.trigger === (event.pointerId ?? event.key)) finish(current)
+    if (heldTrigger !== (event.pointerId ?? event.key)) return
+    heldTrigger = undefined
+    if (current) finish(current)
   }
 
-  function cancelHold(event) {
-    if (current?.trigger === event.pointerId && ['preparing', 'recording'].includes(state.value)) cancel()
+  function cancelHold(trigger) {
+    if (heldTrigger !== trigger) return
+    heldTrigger = undefined
+    if (state.value === 'recording') cancel()
   }
 
   function cancelKeyboardHold() {
-    if (typeof current?.trigger === 'string' && ['preparing', 'recording'].includes(state.value)) cancel()
+    if (typeof heldTrigger === 'string') cancelHold(heldTrigger)
   }
 
   function cancelInterruptedRecording() {
-    if (['preparing', 'recording', 'finishing'].includes(state.value)) cancel()
+    heldTrigger = undefined
+    if (state.value !== 'preparing' && (prepared || current)) cancel()
   }
 
   function handleVisibilityChange() {
-    if (document.hidden) cancelInterruptedRecording()
+    if (document.hidden && (prepared || current)) cancel()
   }
 
   onMounted(() => {
-    navigator.permissions?.query({ name: 'microphone' }).then((value) => { permission = value }).catch(() => {})
     window.addEventListener('blur', cancelInterruptedRecording)
     document.addEventListener('visibilitychange', handleVisibilityChange)
   })
@@ -227,5 +248,5 @@ export function useVoiceInput(onTranscript) {
     cancel()
   })
 
-  return { state, preview, message, press, release, cancel, cancelHold, cancelKeyboardHold }
+  return { state, preview, message, prepare, press, release, cancel, cancelHold, cancelKeyboardHold }
 }

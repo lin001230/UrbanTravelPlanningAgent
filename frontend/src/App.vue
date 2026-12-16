@@ -26,6 +26,7 @@ const input = ref('')
 const voiceMode = ref(false)
 const {
   state: voiceState, preview: voicePreview, message: voiceMessage,
+  prepare: prepareVoice,
   press: pressVoice, release: releaseVoice, cancel: cancelVoice,
   cancelHold: cancelVoiceHold, cancelKeyboardHold: cancelVoiceKeyboardHold,
 } = useVoiceInput(appendTranscript)
@@ -83,8 +84,8 @@ const canSend = computed(() => input.value.trim().length > 0 && !pending.value
   && !activeConversation.value?.loadError && !deletingIds.has(activeId.value)
   && (!activeId.value || Boolean(activeConversation.value)))
 const voiceStatus = computed(() => ({
-  authorizing: '请授权使用麦克风。',
-  preparing: '正在准备录音…',
+  preparing: '正在启用麦克风…',
+  ready: '麦克风已就绪。',
   recording: '正在录音，松开结束。',
   finishing: '正在确认最后一句…',
 })[voiceState.value] || voiceMessage.value)
@@ -101,6 +102,7 @@ function toggleInputMode() {
     return
   }
   voiceMode.value = true
+  prepareVoice()
   nextTick(() => holdToTalkButton.value?.focus())
 }
 
@@ -612,14 +614,15 @@ onBeforeUnmount(() => {
               v-if="voiceMode" ref="holdToTalkButton" type="button" class="hold-to-talk"
               :class="{ 'is-recording': voiceState === 'recording' }"
               aria-label="按住说话" :aria-pressed="voiceState === 'recording'"
-              :aria-disabled="['authorizing', 'finishing'].includes(voiceState) || undefined"
-              @pointerdown.prevent="pressVoice" @pointerup="releaseVoice" @pointercancel="cancelVoiceHold"
-              @lostpointercapture="cancelVoiceHold" @contextmenu.prevent
+              :aria-busy="voiceState === 'preparing' || undefined"
+              :aria-disabled="voiceState === 'finishing' || undefined"
+              @pointerdown.prevent="pressVoice" @pointerup="releaseVoice" @pointercancel="cancelVoiceHold($event.pointerId)"
+              @lostpointercapture="cancelVoiceHold($event.pointerId)" @contextmenu.prevent
               @keydown.space.prevent="pressVoice" @keyup.space.prevent="releaseVoice"
               @keydown.enter.prevent="pressVoice" @keyup.enter.prevent="releaseVoice" @blur="cancelVoiceKeyboardHold"
             >
               <Mic :size="20" aria-hidden="true" />
-              <span aria-hidden="true">{{ voiceState === 'idle' ? '按住说话' : voiceStatus }}</span>
+              <span aria-hidden="true">{{ ['preparing', 'recording', 'finishing'].includes(voiceState) ? voiceStatus : '按住说话' }}</span>
             </button>
             <template v-else>
               <label class="sr-only" for="message-input">描述你的地铁出行需求</label>
@@ -636,7 +639,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div v-if="voiceMode" :class="{ 'voice-feedback': voiceMessage || voicePreview }">
-            <p :class="voiceState === 'idle' && voiceMessage ? 'voice-status' : 'sr-only'" role="status">{{ voiceStatus }}</p>
+            <p :class="voiceMessage ? 'voice-status' : 'sr-only'" role="status">{{ voiceMessage || voiceStatus }}</p>
             <p v-if="voicePreview" class="voice-preview">{{ voicePreview }}</p>
           </div>
           <div class="composer-toolbar">
